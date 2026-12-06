@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Terminal prompt glyph, orange on transparent -->
+    <path
+        android:fillColor="#FF7A1A"
+        android:pathData="M30,38 L52,54 L30,70 L35.5,76.5 L63.5,54 L35.5,31.5 Z" />
+    <path
+        android:fillColor="#F5F4F2"
+        android:pathData="M60,72 h18 v6 h-18 z" />
+</vector>
