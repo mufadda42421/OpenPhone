@@ -307,7 +307,7 @@ private fun MessageRow(msg: ChatMessage) {
             // mobile-agent Bubble default: bg-foreground (white in dark), text-background
             Surface(
                 color = MaterialTheme.colorScheme.primary,
-                shape = MaterialTheme.shapes.large,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
                 modifier = Modifier.widthIn(max = 320.dp),
             ) {
                 Text(msg.content, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.onPrimary)

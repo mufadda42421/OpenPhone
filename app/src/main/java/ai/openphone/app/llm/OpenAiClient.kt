@@ -20,6 +20,7 @@ class OpenAiClient(
     private val apiKey: String,
     private val model: String,
     private val extraHeaders: Map<String, String> = emptyMap(),
+    private val useCompletionsEndpoint: Boolean = false,
     private val http: OkHttpClient = sharedHttp,
 ) : LlmClient {
 
@@ -29,6 +30,10 @@ class OpenAiClient(
         tools: List<ToolSpec>,
         maxTokens: Int,
     ): Flow<StreamEvent> = flow {
+        if (useCompletionsEndpoint) {
+            streamLegacyCompletion(systemPrompt, messages, maxTokens).collect { emit(it) }
+            return@flow
+        }
         val body = JSONObject()
         body.put("model", model)
         body.put("stream", true)
@@ -108,7 +113,7 @@ class OpenAiClient(
             val source = resp.body?.source()
             if (!resp.isSuccessful || source == null) {
                 val errText = runCatching { resp.body?.string() }.getOrNull().orEmpty()
-                emit(StreamEvent.Failure("HTTP ${resp.code}: ${errText.take(500)}"))
+                emit(StreamEvent.Failure("HTTP ${resp.code} for model '$model': ${errText.take(500)}"))
                 return@use
             }
             val toolAcc = sortedMapOf<Int, ToolCallAcc>()
@@ -158,6 +163,76 @@ class OpenAiClient(
                 if (acc.name.isNotEmpty()) {
                     emit(StreamEvent.ToolCall(acc.id.ifEmpty { "call_${System.nanoTime()}" }, acc.name, acc.arguments.toString().ifEmpty { "{}" }))
                 }
+            }
+            emit(StreamEvent.Done(finishReason))
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /** Legacy OpenAI /completions streaming for base models such as NVIDIA bigcode/starcoder2-*. */
+    private fun streamLegacyCompletion(
+        systemPrompt: String,
+        messages: List<ApiMessage>,
+        maxTokens: Int,
+    ): Flow<StreamEvent> = flow {
+        val prompt = buildString {
+            if (systemPrompt.isNotBlank()) append(systemPrompt).append("\n\n")
+            for (m in messages) {
+                when (m.role) {
+                    "user" -> append("User: ").append(m.content).append("\n\n")
+                    "assistant" -> append("Assistant: ").append(m.content).append("\n\n")
+                    "tool" -> append("Tool ${m.toolName ?: "result"}: ").append(m.content).append("\n\n")
+                }
+            }
+            append("Assistant:")
+        }
+        val body = JSONObject()
+            .put("model", model)
+            .put("prompt", prompt)
+            .put("stream", true)
+            .put("max_tokens", maxTokens)
+        val req = Request.Builder()
+            .url(baseUrl.trimEnd('/') + "/completions")
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
+            .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val response = try {
+            http.newCall(req).execute()
+        } catch (e: Exception) {
+            emit(StreamEvent.Failure("Network error: ${e.message}"))
+            return@flow
+        }
+        response.use { resp ->
+            val source = resp.body?.source()
+            if (!resp.isSuccessful || source == null) {
+                val errText = runCatching { resp.body?.string() }.getOrNull().orEmpty()
+                emit(StreamEvent.Failure("HTTP ${resp.code} for model '$model': ${errText.take(500)}"))
+                return@use
+            }
+            var finishReason: String? = null
+            try {
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty()) continue
+                    if (data == "[DONE]") break
+                    val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    val choices = chunk.optJSONArray("choices") ?: continue
+                    for (i in 0 until choices.length()) {
+                        val choice = choices.optJSONObject(i) ?: continue
+                        val text = choice.optString("text")
+                        if (text.isNotEmpty()) emit(StreamEvent.TextDelta(text))
+                        choice.optString("finish_reason").takeIf { it.isNotEmpty() && it != "null" }?.let {
+                            finishReason = it
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                emit(StreamEvent.Failure("Stream read failed: ${e.message}"))
+                return@use
             }
             emit(StreamEvent.Done(finishReason))
         }

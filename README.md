@@ -7,7 +7,7 @@ Chat with a coding agent that can read, write and edit files, run shell commands
 and keep a todo list — all inside a sandboxed project folder on your phone. Bring your own API key
 (Anthropic or any OpenAI-compatible endpoint: OpenAI, OpenRouter, vLLM, Ollama…).
 
-> Status: **v0.7.0** — early. Core agent loop works, ~35 providers, live model discovery,
+> Status: **v0.7.1** — early. Core agent loop works, ~35 providers, live model discovery,
 > picker in the chat prompt box, and **Termux-style background execution**: runs continue after
 > Home, screen-off or swiping the app from Recents, with an ongoing notification that deep-links
 > back to the running session. Supports Android 8.0+ including Android 11/12. UI/theme ported
@@ -38,7 +38,8 @@ and keep a todo list — all inside a sandboxed project folder on your phone. Br
   Zhipu, Moonshot (Kimi), MiniMax, Ollama Cloud, LM Studio, Hugging Face, Nebius, SiliconFlow,
   Requesty, Kilo, Poe, Venice, 302.AI, Novita. Streaming `/chat/completions` for compatibles,
   Messages API for Anthropic, Generative Language API for Google. Keys are stored in encrypted
-  shared preferences and only sent to the endpoint you configure.
+  shared preferences and only sent to the endpoint you configure. NVIDIA bare StarCoder ids are
+  normalized to `bigcode/starcoder2-*` and routed through its legacy `/completions` API (v0.7.1).
 - **Model picker in the chat prompt box (v0.6.0)** — the composer has a `🤖 provider ▸ model ▾`
   chip above the text field (top bar is clean). The sheet lists **only configured providers**
   (API key saved; keyless ones like Ollama/LM Studio always shown — add keys in ⚙ Settings).
@@ -71,7 +72,7 @@ adjust `local.properties` / env if your layout differs).
 Install on a device/emulator:
 
 ```bash
-D:\Android\Sdk\platform-tools\adb install -r OpenPhone-0.7.0-debug.apk
+D:\Android\Sdk\platform-tools\adb install -r OpenPhone-0.7.1-debug.apk
 ```
 
 On first launch:

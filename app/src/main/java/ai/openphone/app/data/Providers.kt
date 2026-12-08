@@ -107,11 +107,28 @@ object Providers {
 
     fun createClient(id: String, baseUrl: String, apiKey: String, model: String): LlmClient {
         val def = byId(id)
+        val requestModel = canonicalModel(id, model)
         return when (def.kind) {
             ProviderKind.ANTHROPIC -> AnthropicClient(baseUrl, apiKey, model)
             ProviderKind.GEMINI -> GoogleClient(baseUrl, apiKey, model)
-            ProviderKind.OPENAI_COMPAT -> OpenAiClient(baseUrl, apiKey, model, extraHeaders = def.extraHeaders)
+            ProviderKind.OPENAI_COMPAT -> OpenAiClient(
+                baseUrl, apiKey, requestModel,
+                extraHeaders = def.extraHeaders,
+                // NVIDIA exposes the base StarCoder2 models through legacy /completions.
+                useCompletionsEndpoint = id == "nvidia" && requestModel.startsWith("bigcode/starcoder2-"),
+            )
             ProviderKind.OLLAMA -> OpenAiClient(ollamaChatBase(baseUrl), apiKey, model)
+        }
+    }
+
+    /** NVIDIA's catalog can return bare StarCoder ids, but inference requires the publisher prefix. */
+    fun canonicalModel(providerId: String, model: String): String {
+        if (providerId != "nvidia") return model
+        return when (model.trim()) {
+            "starcoder2-15b" -> "bigcode/starcoder2-15b"
+            "starcoder2-7b" -> "bigcode/starcoder2-7b"
+            "starcoder2-3b" -> "bigcode/starcoder2-3b"
+            else -> model.trim()
         }
     }
 
@@ -149,6 +166,9 @@ object Providers {
             }
         }
         createClient(id, baseUrl, apiKey, "").listModels()
+            .map { canonicalModel(id, it) }
+            .distinct()
+            .sorted()
     }
 
     private val http: OkHttpClient = OkHttpClient.Builder()
