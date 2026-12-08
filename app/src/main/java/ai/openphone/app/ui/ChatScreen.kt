@@ -33,9 +33,9 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProjectScreen(projectId: Long, navController: NavController) {
+fun ProjectScreen(projectId: Long, navController: NavController, sessionId: Long = -1L) {
     val app = LocalContext.current.applicationContext as Application
-    val vm = viewModel<ChatViewModel>(factory = ChatViewModelFactory(app, projectId))
+    val vm = viewModel<ChatViewModel>(factory = ChatViewModelFactory(app, projectId, sessionId))
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val settings = remember { ai.openphone.app.data.Settings(app) }

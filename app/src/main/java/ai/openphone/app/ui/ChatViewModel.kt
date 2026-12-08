@@ -9,17 +9,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.openphone.app.agent.AgentEngine
 import ai.openphone.app.agent.AgentEvent
+import ai.openphone.app.agent.AgentRunManager
 import ai.openphone.app.agent.TodoItem
+import ai.openphone.app.data.ChatMessage
 import ai.openphone.app.data.Db
-import ai.openphone.app.data.Settings
 import ai.openphone.app.data.Project
 import ai.openphone.app.data.Role
 import ai.openphone.app.data.Session
-import ai.openphone.app.data.ChatMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.launch
 import java.io.File
 
 data class PendingPermission(
@@ -30,7 +29,11 @@ data class PendingPermission(
 
 data class FileNode(val relativePath: String, val isDirectory: Boolean, val depth: Int)
 
-class ChatViewModel(app: Application, private val projectId: Long) : AndroidViewModel(app) {
+class ChatViewModel(
+    app: Application,
+    private val projectId: Long,
+    private val initialSessionId: Long = -1L,
+) : AndroidViewModel(app) {
     private val db = Db(app)
 
     var project: Project? = null
@@ -54,19 +57,22 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
 
     var showFiles by mutableStateOf(false)
     val fileTree = mutableStateListOf<FileNode>()
-    var viewedFile by mutableStateOf<Pair<String, String>?>(null) // name to content
+    var viewedFile by mutableStateOf<Pair<String, String>?>(null)
 
     private var engine: AgentEngine? = null
-    private var engineJob: Job? = null
-    private var runJob: Job? = null
+    private var eventsJob: Job? = null
 
     init {
         project = db.getProject(projectId)
         project?.let { p ->
             projectRoot = File(p.path)
             refreshSessions()
-            sessions.firstOrNull()?.let { switchSession(it.id) }
-                ?: createSession()
+            val requested = sessions.firstOrNull { it.id == initialSessionId }
+            when {
+                requested != null -> switchSession(requested.id)
+                sessions.isNotEmpty() -> switchSession(sessions.first().id)
+                else -> createSession()
+            }
         }
     }
 
@@ -81,22 +87,33 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
         switchSession(sid)
     }
 
+    /** Attaches to a session without ever cancelling its background run. */
     fun switchSession(sessionId: Long) {
+        eventsJob?.cancel()
         currentSessionId = sessionId
         messages.clear()
         messages.addAll(db.listMessages(sessionId))
-        todos.clear()
-        streamingText = ""
         error = null
         permission = null
-        runJob?.cancel()
-        engineJob?.cancel()
-        engine = AgentEngine(db, Settings(getApplication()), projectRoot, sessionId)
-        engineJob = engine!!.events.onEach { handleEvent(it) }.launchIn(viewModelScope)
-        busy = false
+        engine = AgentRunManager.engineFor(getApplication(), db, projectId, projectRoot, sessionId)
+        restoreSnapshot(sessionId)
+        eventsJob = engine!!.events.onEach { handleEvent(it) }.launchIn(viewModelScope)
+    }
+
+    private fun restoreSnapshot(sessionId: Long) {
+        val snapshot = AgentRunManager.snapshot(sessionId)
+        busy = snapshot.busy
+        streamingText = snapshot.streamingText
+        todos.clear()
+        todos.addAll(snapshot.todos)
+        error = snapshot.error
+        permission = snapshot.permission?.let {
+            PendingPermission(it.requestId, it.tool, it.argsSummary)
+        }
     }
 
     fun deleteSession(session: Session) {
+        AgentRunManager.discard(session.id)
         db.deleteSession(session.id)
         refreshSessions()
         if (currentSessionId == session.id) {
@@ -108,7 +125,7 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
         val sid = currentSessionId ?: return
         val eng = engine ?: return
         if (busy || text.isBlank()) return
-        // optimistic echo
+        if (!AgentRunManager.start(getApplication(), projectId, sid, eng, text)) return
         messages.add(
             ChatMessage(
                 id = -System.nanoTime(), sessionId = sid, role = Role.USER, content = text,
@@ -118,33 +135,22 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
         )
         busy = true
         error = null
-        runJob = viewModelScope.launch {
-            try {
-                eng.run(text)
-            } catch (e: Exception) {
-                error = e.message
-            }
-        }
     }
 
+    /** Explicit stop button. Backgrounding the UI never calls this. */
     fun stop() {
-        runJob?.cancel()
-        runJob = null
-        engineJob?.cancel()
-        engineJob = null
+        val sid = currentSessionId ?: return
+        AgentRunManager.stop(sid)
         busy = false
         streamingText = ""
-        currentSessionId?.let { sid ->
-            val eng = AgentEngine(db, Settings(getApplication()), projectRoot, sid)
-            engine = eng
-            engineJob = eng.events.onEach { handleEvent(it) }.launchIn(viewModelScope)
-        }
+        permission = null
     }
 
     fun respondPermission(allow: Boolean, always: Boolean) {
+        val sid = currentSessionId ?: return
         val p = permission ?: return
         permission = null
-        engine?.respondPermission(p.requestId, allow, always)
+        AgentRunManager.respondPermission(sid, p.requestId, allow, always)
     }
 
     private fun handleEvent(e: AgentEvent) {
@@ -154,9 +160,7 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
                 streamingText = ""
                 messages.add(e.message)
             }
-            is AgentEvent.ToolStarted -> {
-                // surfaced via assistant tool_calls; nothing extra to draw yet
-            }
+            is AgentEvent.ToolStarted -> Unit
             is AgentEvent.ToolFinished -> Unit
             is AgentEvent.ToolMessage -> messages.add(e.message)
             is AgentEvent.Todos -> {
@@ -166,15 +170,20 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
             is AgentEvent.PermissionRequested -> {
                 permission = PendingPermission(e.requestId, e.tool, e.argsSummary)
             }
-            is AgentEvent.Failed -> {
-                error = e.message
-            }
+            is AgentEvent.Failed -> error = e.message
             AgentEvent.Finished -> {
                 busy = false
                 streamingText = ""
+                permission = null
                 refreshSessions()
             }
         }
+    }
+
+    override fun onCleared() {
+        // Only detach the UI collector. AgentRunManager owns the actual job.
+        eventsJob?.cancel()
+        super.onCleared()
     }
 
     // ---------- file browser ----------
@@ -215,8 +224,12 @@ class ChatViewModel(app: Application, private val projectId: Long) : AndroidView
     }
 }
 
-class ChatViewModelFactory(private val app: Application, private val projectId: Long) : androidx.lifecycle.ViewModelProvider.Factory {
+class ChatViewModelFactory(
+    private val app: Application,
+    private val projectId: Long,
+    private val initialSessionId: Long = -1L,
+) : androidx.lifecycle.ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-        ChatViewModel(app, projectId) as T
+        ChatViewModel(app, projectId, initialSessionId) as T
 }

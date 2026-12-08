@@ -7,16 +7,24 @@ Chat with a coding agent that can read, write and edit files, run shell commands
 and keep a todo list — all inside a sandboxed project folder on your phone. Bring your own API key
 (Anthropic or any OpenAI-compatible endpoint: OpenAI, OpenRouter, vLLM, Ollama…).
 
-> Status: **v0.6.0** — early. Core agent loop works, ~35 providers, live model discovery
-> (provider `/models` + Ollama `/api/tags` in parallel with the models.dev catalog, 20s cap,
-> auto-selects+saves a real model), picker shows only configured providers and lives in the
-> chat prompt box, UI/theme ported from mobile-agent (MIT); see "Not yet supported" below.
+> Status: **v0.7.0** — early. Core agent loop works, ~35 providers, live model discovery,
+> picker in the chat prompt box, and **Termux-style background execution**: runs continue after
+> Home, screen-off or swiping the app from Recents, with an ongoing notification that deep-links
+> back to the running session. Supports Android 8.0+ including Android 11/12. UI/theme ported
+> from mobile-agent (MIT); see "Not yet supported" below.
 > See [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md) for how the desktop app was analyzed
 > and what was and wasn't carried over.
 
 ## Features
 
 - **On-device agent loop** — streaming (SSE) LLM ↔ tool-call loop, persisted per session.
+- **Background execution (v0.7.0)** — agent jobs live in an application-level `AgentRunManager`,
+  not `viewModelScope`, so leaving/recreating the UI does not cancel them. `AgentForegroundService`
+  holds a partial wake lock and posts an ongoing, non-swipeable notification. Tap it to reopen the
+  exact project/session with streaming text, todos, errors and pending approvals restored. Supports
+  Android 11/12 (no notification runtime prompt needed there) through current Android; Android 13+
+  asks for notification permission. Stopping still works via the chat's ■ button; Android force-stop
+  necessarily kills the process and cannot be bypassed.
 - **Tools** (project-scoped, cannot escape the project dir):
   `read_file`, `write_file`, `edit_file` (exact-string replace), `list_dir`, `glob`, `grep`,
   `bash` (`/system/bin/sh`), `todo_write` (live todo tray in the UI).
@@ -63,7 +71,7 @@ adjust `local.properties` / env if your layout differs).
 Install on a device/emulator:
 
 ```bash
-D:\Android\Sdk\platform-tools\adb install -r OpenPhone-0.6.0-debug.apk
+D:\Android\Sdk\platform-tools\adb install -r OpenPhone-0.7.0-debug.apk
 ```
 
 On first launch:
@@ -85,7 +93,9 @@ app/src/main/java/ai/openphone/app/
   MainActivity.kt          NavHost (projects → project/{id} → settings)
   data/                    SQLite (projects/sessions/messages), encrypted prefs, models
   llm/                     LlmClient interface, AnthropicClient, OpenAiClient (SSE streaming)
-  agent/                   AgentEngine (loop), ToolExecutor (sandboxed tools), SystemPrompt
+  agent/                   AgentEngine (loop), AgentRunManager (app-scoped jobs),
+                           AgentForegroundService (wake lock + ongoing notification),
+                           ToolExecutor (sandboxed tools), SystemPrompt
   ui/                      Compose screens: projects, chat, settings, markdown renderer
 ```
 
